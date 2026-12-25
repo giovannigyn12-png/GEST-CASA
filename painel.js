@@ -224,7 +224,7 @@ async function load(){
   online=false;$('#newSubmission').disabled=true;
   pending=false;
   if(!current)await snapshotLoad();
-  if(current){$('#syncLine').textContent='Consulta da última versão disponível • Envios temporariamente indisponíveis';$('#error').hidden=false;$('#error').textContent='Não foi possível conectar ao servidor. Tente Atualizar.';}
+  if(current){$('#syncLine').textContent='Consulta da última versão disponível • Envios temporariamente indisponíveis';$('#error').hidden=false;$('#error').textContent='Não foi possível conectar ao servidor. '+String(e.message||'Tente Atualizar.').slice(0,180);}
  }finally{pending=false;$('#refresh').disabled=false;}
 }
 const modal=$('#sendModal'), form=$('#sendForm');
