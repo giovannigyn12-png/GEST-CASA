@@ -146,10 +146,11 @@ function bindPage(){
         $('#detailTitle').textContent=e.description;
         const history=summary().ledger.filter(p=>p.expenseId===e.id);
         $('#detailBody').innerHTML='<div class="wallet-detail"><span>Vencimento</span><b>'+date(e.due)+'</b></div><div class="wallet-detail"><span>Valor da conta</span><b>'+money(e.amount)+'</b></div><div class="wallet-detail"><span>Pago</span><b>'+money(e.paid)+'</b></div><div class="wallet-detail"><span>Em aberto</span><b>'+money(e.remaining)+'</b></div><h3 class="wide">Pagamentos validados</h3>'+ledgerTable(history);
+        attachDetails(e);
         $('#detailModal').showModal();
     });
 }
-async function load(){
+async function snapshotLoad(){
     if(pending)return;
     if(!/^[\w-]{43}$/.test(family)){locked();return;}
     pending=true;
@@ -198,6 +199,69 @@ window.addEventListener('hashchange',()=>{
     filterText=''; filterStatus='';
     showPage();window.scrollTo(0,0);
 });
+const GAS_URL='https://script.google.com/macros/s/AKfycbyWAGJq4mFqYxDrQsel9kBYXZ0ZzHtB95QeGNU0ZmWwY4dqVVExvulsQnzPmF4JuRQPiQ/exec';
+let online=false;
+async function api(action,item){
+  const raw=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('casa.v1/'+family));
+  const token=Array.from(new Uint8Array(raw),x=>x.toString(16).padStart(2,'0')).join('');
+  const response=await fetch(GAS_URL,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({action,token,item}),redirect:'follow',credentials:'omit',cache:'no-store'});
+  const result=await response.json();
+  if(!response.ok||result.ok===false)throw new Error(result.error||'Não foi possível conectar.');
+  return result;
+}
+async function load(){
+ if(pending)return;
+ if(!/^[\w-]{43}$/.test(family)){locked();return;}
+ pending=true;$('#refresh').disabled=true;
+ try{
+  const data=await api('read');
+  validate(data.data);validateSettlements(data.data,data.submissions);
+  current=data;online=true;
+  if(!fetched){const m=fragment().get('mes');$('#month').value=/^\d{4}-(0[1-9]|1[0-2])$/.test(m||'')?m:current.month;fetched=true;}
+  $('#syncLine').textContent='Conectado • Atualizado em '+new Date(data.updatedAt).toLocaleString('pt-BR',{timeZone:'America/Sao_Paulo'});
+  $('#error').hidden=true;$('#newSubmission').disabled=false;showPage();
+ }catch(e){
+  online=false;$('#newSubmission').disabled=true;
+  pending=false;
+  if(!current)await snapshotLoad();
+  if(current){$('#syncLine').textContent='Consulta da última versão disponível • Envios temporariamente indisponíveis';$('#error').hidden=false;$('#error').textContent='Não foi possível conectar ao servidor. Tente Atualizar.';}
+ }finally{pending=false;$('#refresh').disabled=false;}
+}
+const modal=$('#sendModal'), form=$('#sendForm');
+let formId='';
+function openSend(expense=''){
+ if(!online){toast('Conecte ao servidor antes de enviar.');return;}
+ form.reset();formId=crypto.randomUUID();
+ form.elements.memberId.innerHTML=current.data.members.filter(m=>m.active).map(m=>'<option value="'+esc(m.id)+'">'+esc(m.name)+'</option>').join('');
+ form.elements.expenseId.innerHTML='<option value="">Contribuição geral</option>'+summary().expenses.map(e=>'<option value="'+esc(e.id)+'">'+esc(e.description)+'</option>').join('');
+ form.elements.expenseId.value=expense;form.elements.type.value=expense?'Pagamento direto':'Contribuicao';
+ form.elements.date.value=today();$('#paymentFields').hidden=false;$('#sendStatus').textContent='';modal.showModal();
+}
+function attachDetails(e){
+ const rows=current.submissions.filter(s=>s.expenseId===e.id);
+ const section=document.createElement('section');
+ section.innerHTML='<h3>Comentários e pagamentos enviados</h3>'+(rows.length?rows.map(s=>'<article class="comment"><b>'+esc(name(s.memberId))+'</b> · '+esc(s.kind==='comment'?'Comentário':current.data.decisions[s.id]||'Pendente')+'<p>'+esc(s.message)+(s.kind==='payment'?' · '+money(s.amount):'')+(s.receipt?' · Comprovante recebido':'')+'</p></article>').join(''):'<p>Nenhum envio.</p>')+'<button type="button" id="sendForExpense" class="primary">Enviar pagamento / comentário</button>';
+ $('#detailBody').appendChild(section);
+ $('#sendForExpense').onclick=()=>{$('#detailModal').close();openSend(e.id);};
+}
+$('#newSubmission').onclick=()=>openSend();
+$('#closeSend').onclick=()=>modal.close();
+form.elements.kind.onchange=()=>{$('#paymentFields').hidden=form.elements.kind.value==='comment';};
+form.onsubmit=async e=>{
+ e.preventDefault();
+ const f=form.elements,k=f.kind.value, amount=Math.round(Number(f.amount.value)*100);
+ if(k==='payment'&&(!(amount>0)||!f.date.value||(f.type.value==='Pagamento direto'&&!f.expenseId.value))){$('#sendStatus').textContent='Confira valor, data e despesa.';return;}
+ const file=f.attachment.files[0];
+ if(file&&file.size>5000000){$('#sendStatus').textContent='Anexo de até 5 MB.';return;}
+ const item={id:formId,kind:k,memberId:f.memberId.value,expenseId:f.expenseId.value,month:$('#month').value,type:f.type.value,date:f.date.value,amount,message:f.message.value};
+ $('#submitButton').disabled=true;$('#sendStatus').textContent='Enviando…';
+ try{
+ if(file){const data=await new Promise((resolve,reject)=>{let r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=reject;r.readAsDataURL(file);});item.file={mime:file.type,base64:data.split(',')[1]};}
+ const r=await api('submit',item);if(!r.ok)throw Error(r.error||'Falha de envio.');
+ modal.close();toast('Envio recebido. Pagamentos aguardam validação.');await load();
+ }catch(err){$('#sendStatus').textContent='Não foi possível confirmar o envio. '+err.message;}finally{$('#submitButton').disabled=false;}
+};
+
 load();
-setInterval(()=>{if(current&&!document.hidden&&!$('#detailModal').open)load();},120000);
+setInterval(()=>{if(current&&!document.hidden&&!$('#detailModal').open&&!$('#sendModal').open)load();},120000);
 
